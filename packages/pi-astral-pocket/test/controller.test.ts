@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { DistillerController } from "../src/controller.js";
 
-const result = { processed: 0, notesChanged: 0, digest: "current" as const, errors: [] };
+const result = { processed: 0, notesChanged: 0, status: "completed" as const, errors: [] };
 
 describe("DistillerController", () => {
   it("revokes stale reporting and serializes replacement passes", async () => {

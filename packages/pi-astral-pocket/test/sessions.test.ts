@@ -113,6 +113,15 @@ describe("searchAstraSessions", () => {
     expect(all.map((hit) => hit.sessionId)).toEqual(expect.arrayContaining(["sess-1", "foreign"]));
   });
 
+  it("excludes the current session by identity or path even in cross-repository recall", async () => {
+    const currentPath = writeSession("--proj--", "current.jsonl", [HEADER, assistantText("needle from active")]);
+    writeSession("--proj--", "past.jsonl", [{ ...HEADER, id: "past" }, assistantText("needle from past")]);
+    for (const excludeSession of [{ id: "sess-1" }, { path: currentPath }]) {
+      const hits = await searchAstraSessions(sessionsDir, "needle", { recallScope: "all", excludeSession });
+      expect(hits.map((hit) => hit.sessionId)).toEqual(["past"]);
+    }
+  });
+
   it("honors the result limit", async () => {
     const entries = [HEADER];
     for (let i = 0; i < 8; i++) entries.push(assistantText(`repeat-topic note ${i}`));

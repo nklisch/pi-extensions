@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.5.0 — 2026-09-07
+
+### Changed
+
+- Bundle Astral Pocket 0.3.0: repository-scoped navigation clues and hard-won technical pitfalls replace broad startup digests. User preferences and delivery history no longer belong in memory.
+- Keep legacy notes and raw session history behind explicit historical recall. Add note retirement and complete-card startup budgets; exclude the active session from past-session search.
+
+### Migration
+
+- Old notes are not automatically promoted to startup learning. Existing Markdown remains available through explicit historical recall; no user data is deleted automatically. User preferences belong in user-maintained `AGENTS.md`, not Pocket.
+
 ## v0.4.4 — 2026-09-06
 
 ### Fixed

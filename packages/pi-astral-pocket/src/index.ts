@@ -16,7 +16,7 @@ import { runDistillerPass } from "./distiller.js";
 import { buildPocketGuidance } from "./guidance.js";
 import { createDistillerModelClient, type DistillerModelStatus } from "./provider.js";
 import { resolveProjectIdentity } from "./scope.js";
-import { countNotes, defaultAgentDir, ensureLayout, pocketRoot, readScopedSummary } from "./store.js";
+import { countNotes, defaultAgentDir, ensureLayout, pocketRoot, readScopedSummary, retiredSessionIds } from "./store.js";
 import { registerPocketTools } from "./tools.js";
 
 function safeNotify(ctx: ExtensionContext, message: string, level: "info" | "warning" | "error" = "info"): void {
@@ -27,7 +27,7 @@ function outcomeText(controller: DistillerController): string {
   const outcome = controller.status();
   if (outcome.state === "completed") {
     if (outcome.result.skippedReason) return `skipped (${outcome.result.skippedReason})`;
-    return `completed (${outcome.result.processed} revision(s), digest ${outcome.result.digest}, ${outcome.result.errors.length} error(s))`;
+    return `completed (${outcome.result.processed} revision(s), ${outcome.result.notesChanged} learning(s) written, ${outcome.result.errors.length} error(s))`;
   }
   if (outcome.state === "failed") return `failed (${outcome.error})`;
   return outcome.state;
@@ -57,10 +57,11 @@ export default function extension(pi: ExtensionAPI): void {
     maxSessionAgeDays: () => config.distiller.maxSessionAgeDays,
   });
 
-  function startPass(ctx: ExtensionContext, forceDigest = false): void {
+  function startPass(ctx: ExtensionContext, forceExtraction = false): void {
     if (!state.active || !currentProjectId) return;
     const snapshot = structuredClone(config.distiller);
     const projectId = currentProjectId;
+    const excludeSession = { id: ctx.sessionManager.getSessionId(), path: ctx.sessionManager.getSessionFile() };
     const client = createDistillerModelClient(ctx.modelRegistry, snapshot.model, snapshot.reasoning);
     const available = client.status().error === undefined;
     void controller.start(
@@ -68,7 +69,8 @@ export default function extension(pi: ExtensionAPI): void {
         callModel: available ? (prompt, requestSignal, maxTokens) => client.call(prompt, requestSignal, maxTokens) : null,
         log: () => undefined,
         signal,
-        forceDigest,
+        forceExtraction,
+        excludeSession,
       }, projectId),
       (message, level) => safeNotify(ctx, message, level),
     ).catch(() => undefined);
@@ -195,7 +197,7 @@ export default function extension(pi: ExtensionAPI): void {
           return;
         }
         startPass(ctx, verb === "rebuild");
-        safeNotify(ctx, verb === "rebuild" ? "Astral Pocket digest rebuild started." : "Astral Pocket distillation started.");
+        safeNotify(ctx, verb === "rebuild" ? "Astral Pocket re-extraction started (bounded pass; preserves manual notes and retirements)." : "Astral Pocket distillation started.");
         return;
       }
 
@@ -212,6 +214,7 @@ export default function extension(pi: ExtensionAPI): void {
       safeNotify(ctx, [
         `Pocket: ${config.enabled ? "enabled" : "disabled"}; ${state.active ? "active" : "inactive (Astra only)"}`,
         `Notes: ${notes}. Distiller: ${config.distiller.enabled ? "on" : "off"}`,
+        `Retired source sessions: ${retiredSessionIds(root, currentProjectId).size}; excluded from automatic extraction and rebuild (capture later learning manually).`,
         `Model: requested ${status.requestedModel}; resolved ${status.resolvedModel ?? "unavailable"}`,
         `Reasoning: ${reasoning}${status.error ? `; ${status.error}` : ""}`,
         `Last pass: ${outcomeText(controller)}`,

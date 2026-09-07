@@ -1,170 +1,361 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
 import { DEFAULT_CONFIG, type DistillerConfig } from "../src/config.js";
-import { runDistillerPass, selectDistillationCandidates } from "../src/distiller.js";
+import {
+  EXTRACTION_PROMPT,
+  parseLearnings,
+  runDistillerPass,
+  selectDistillationCandidates,
+} from "../src/distiller.js";
 import { resolveProjectIdentity } from "../src/scope.js";
-import { digestScopeKey, readScopedSummary, searchPocket, writeNote } from "../src/store.js";
+import { readScopedSummary, retireNote, writeNote } from "../src/store.js";
 
 let root: string;
 let sessionsDir: string;
-const NOW = new Date("2026-09-04T12:00:00.000Z").getTime();
-const PROJECT = "/home/nathan/dev/proj";
+const NOW = new Date("2026-09-04T12:00:00Z").getTime();
+const PROJECT = "/repo/project";
 const PROJECT_ID = resolveProjectIdentity(PROJECT);
-
+const learning = {
+  kind: "pitfall",
+  title: "Inspect nested workspace resolution before changing source",
+  body: "A nested registry copy can shadow the sibling workspace; inspect require.resolve and remove the stale install before diagnosing source changes.",
+  evidence: "packages/host/node_modules",
+};
+const output = JSON.stringify({ learnings: [learning] });
+const empty = JSON.stringify({ learnings: [] });
+const config = (overrides: Partial<DistillerConfig> = {}) => ({
+  ...DEFAULT_CONFIG.distiller,
+  ...overrides,
+});
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "pocket-root-"));
-  sessionsDir = mkdtempSync(join(tmpdir(), "pocket-sess-"));
+  sessionsDir = mkdtempSync(join(tmpdir(), "pocket-session-"));
 });
 afterEach(() => {
   rmSync(root, { recursive: true, force: true });
   rmSync(sessionsDir, { recursive: true, force: true });
 });
-
-function config(overrides: Partial<DistillerConfig> = {}): DistillerConfig {
-  return { ...DEFAULT_CONFIG.distiller, ...overrides };
-}
-
-function writeAstraSession(id: string, body: string, mtime = new Date(NOW - 24 * 3_600_000), cwd = PROJECT): string {
-  const dir = join(sessionsDir, cwd === PROJECT ? "--proj--" : "--other--");
+function session(id: string, cwd = PROJECT): string {
+  const dir = join(sessionsDir, "project");
   mkdirSync(dir, { recursive: true });
   const path = join(dir, `${id}.jsonl`);
   const entries = [
     { type: "session", version: 3, id, cwd },
-    { type: "message", message: { role: "user", content: body } },
-    { type: "message", message: { role: "assistant", provider: "openai-codex", model: "gpt-6-astra", content: [{ type: "text", text: "final answer" }] } },
+    {
+      type: "message",
+      message: {
+        role: "user",
+        content:
+          "Find the nested workspace resolver error and diagnostic evidence. ".repeat(
+            12,
+          ),
+      },
+    },
+    {
+      type: "message",
+      message: {
+        role: "assistant",
+        provider: "openai-codex",
+        model: "gpt-6-astra",
+        content: [
+          { type: "text", text: "Final verified technical correction." },
+        ],
+      },
+    },
   ];
-  writeFileSync(path, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
-  utimesSync(path, mtime, mtime);
+  writeFileSync(path, entries.map((entry) => JSON.stringify(entry)).join("\n"));
+  utimesSync(
+    path,
+    new Date(NOW - 24 * 3_600_000),
+    new Date(NOW - 24 * 3_600_000),
+  );
   return path;
 }
-
-function model(output = "- **Decision**: use atomic files [notes/source.md]") {
-  return vi.fn(async (prompt: string) => prompt.includes("TRANSCRIPT DATA") ? output : "- digest [notes/source.md]");
+function revise(path: string): void {
+  writeFileSync(
+    path,
+    `${readFileSync(path, "utf8")}\n${JSON.stringify({ type: "message", message: { role: "user", content: "A later correction invalidates the earlier diagnostic." } })}`,
+  );
+  utimesSync(
+    path,
+    new Date(NOW - 12 * 3_600_000),
+    new Date(NOW - 12 * 3_600_000),
+  );
+}
+function deps(callModel = vi.fn(async () => output)) {
+  return { callModel, log: vi.fn(), now: () => NOW };
 }
 
-describe("candidate revisions", () => {
-  it("reprocesses legacy bookkeeping and filters foreign repositories before calls", async () => {
-    writeAstraSession("current", "a durable current repository decision ".repeat(8));
-    writeAstraSession("foreign", "a conflicting foreign repository decision ".repeat(8), undefined, "/home/nathan/dev/foreign");
-    writeFileSync(join(root, "distilled.json"), JSON.stringify({ sessions: { current: "2026-01-01T00:00:00Z" } }));
-    const candidates = await selectDistillationCandidates(sessionsDir, config(), { sessions: { current: "old" } }, NOW, PROJECT_ID);
-    expect(candidates.map((candidate) => candidate.id)).toEqual(["current"]);
+describe("structured repository learning extraction", () => {
+  it("requires descriptive technical JSON and explicitly excludes preferences, policy and status", () => {
+    expect(parseLearnings(output)[0]).toEqual(learning);
+    expect(parseLearnings(empty)).toEqual([]);
+    expect(() => parseLearnings("- a broad decision bullet")).toThrow();
+    expect(() =>
+      parseLearnings(
+        JSON.stringify({ learnings: [{ ...learning, kind: "preference" }] }),
+      ),
+    ).toThrow("kind");
+    expect(() =>
+      parseLearnings(
+        JSON.stringify({
+          learnings: [{ ...learning, body: "The maintainer prefers model X." }],
+        }),
+      ),
+    ).toThrow("preferences");
+    expect(() =>
+      parseLearnings(JSON.stringify({ learnings: Array(4).fill(learning) })),
+    ).toThrow("at most 3");
+    expect(() =>
+      parseLearnings(
+        JSON.stringify({ learnings: [{ ...learning, status: "done" }] }),
+      ),
+    ).toThrow("fields");
+    for (const exclusion of [
+      "user preferences",
+      "user decisions/policy",
+      "delivery history",
+      "architecture/subsystem summaries",
+      "ordinary documented repository facts",
+    ])
+      expect(EXTRACTION_PROMPT).toContain(exclusion);
   });
-});
 
-describe("retry-safe distillation", () => {
-  it("replaces a changed session note by stable identity and removes it when extraction becomes NONE", async () => {
-    const path = writeAstraSession("session-1", "a durable decision and rationale ".repeat(12));
-    await runDistillerPass(root, sessionsDir, config(), { callModel: model(), log: () => {}, now: () => NOW }, PROJECT_ID);
-    const noteFiles = () => readdirSync(join(root, "notes")).filter((file) => file.endsWith(".md"));
-    expect(noteFiles()).toHaveLength(1);
-    const stable = noteFiles()[0];
+  it("filters foreign and current sessions by id or path before bounded selection", async () => {
+    const activePath = session("active");
+    session("past");
+    session("foreign", "/foreign");
+    const byId = await selectDistillationCandidates(
+      sessionsDir,
+      config(),
+      { sessions: {} },
+      NOW,
+      PROJECT_ID,
+      { id: "active" },
+    );
+    expect(byId.map((item) => item.id)).toEqual(["past"]);
+    const byPath = await selectDistillationCandidates(
+      sessionsDir,
+      config(),
+      { sessions: {} },
+      NOW,
+      PROJECT_ID,
+      { path: activePath },
+    );
+    expect(byPath.map((item) => item.id)).toEqual(["past"]);
+    const client = deps();
+    await runDistillerPass(
+      root,
+      sessionsDir,
+      config(),
+      { ...client, excludeSession: { id: "active", path: activePath } },
+      PROJECT_ID,
+    );
+    expect(client.callModel).toHaveBeenCalledTimes(1);
+  });
 
-    writeFileSync(path, `${readFileSync(path, "utf8")}\n${JSON.stringify({ type: "message", message: { role: "user", content: "correction: no durable choice remains" } })}\n`);
-    utimesSync(path, new Date(NOW - 12 * 3_600_000), new Date(NOW - 12 * 3_600_000));
-    const result = await runDistillerPass(root, sessionsDir, config(), { callModel: model("NONE"), log: () => {}, now: () => NOW }, PROJECT_ID);
+  it("re-extracts old policy fingerprints, stores useful titles and makes no aggregate model calls", async () => {
+    session("old");
+    const [candidate] = await selectDistillationCandidates(
+      sessionsDir,
+      config(),
+      { sessions: {} },
+      NOW,
+      PROJECT_ID,
+    );
+    writeFileSync(
+      join(root, "distilled.json"),
+      JSON.stringify({
+        sessions: {
+          old: {
+            revision: candidate.key,
+            processedAt: "old",
+            extractionPolicy: "broad-memory-0",
+          },
+        },
+        digestFingerprints: { global: "old" },
+      }),
+    );
+    const client = deps();
+    const result = await runDistillerPass(
+      root,
+      sessionsDir,
+      config(),
+      client,
+      PROJECT_ID,
+    );
     expect(result.processed).toBe(1);
-    expect(noteFiles()).toHaveLength(0);
-    expect(stable).toMatch(/^session-/);
+    expect(client.callModel).toHaveBeenCalledTimes(1);
+    expect(readScopedSummary(root, PROJECT_ID)).toContain(learning.title);
+    expect(readScopedSummary(root, PROJECT_ID)).not.toContain(
+      "Distilled session",
+    );
+    const state = JSON.parse(
+      readFileSync(join(root, "distilled.json"), "utf8"),
+    );
+    expect(state.sessions.old.extractionPolicy).toBe("repository-learning-1");
+    expect(state.digestFingerprints).toBeUndefined();
+    expect(existsSync(join(root, "digests"))).toBe(false);
+    await runDistillerPass(root, sessionsDir, config(), client, PROJECT_ID);
+    expect(client.callModel).toHaveBeenCalledTimes(1);
   });
 
-  it("does not publish a revision when the source changes during the model call", async () => {
-    const path = writeAstraSession("session-1", "a durable decision and rationale ".repeat(12));
-    const callModel = vi.fn(async (prompt: string) => {
-      if (prompt.includes("TRANSCRIPT DATA")) {
-        writeFileSync(path, `${readFileSync(path, "utf8")}\nchanged\n`);
-        return "- stale extraction";
-      }
-      return "- digest";
+  it("replaces generated revisions, removes empty extraction, and preserves manual notes", async () => {
+    const path = session("source");
+    const manual = writeNote(root, {
+      kind: "navigation",
+      title: "Hidden resolver entry point",
+      body: "Search resolveEntry in the compatibility directory.",
+      project: PROJECT,
+      projectId: PROJECT_ID,
     });
-    const result = await runDistillerPass(root, sessionsDir, config(), { callModel, log: () => {}, now: () => NOW }, PROJECT_ID);
-    expect(result.errors.join(" ")).toContain("source changed");
-    const state = JSON.parse(readFileSync(join(root, "distilled.json"), "utf8")) as { sessions: Record<string, unknown> };
-    expect(state.sessions["session-1"]).toBeUndefined();
+    await runDistillerPass(root, sessionsDir, config(), deps(), PROJECT_ID);
+    const first = readdirSync(join(root, "notes")).filter(
+      (file) => file !== manual,
+    );
+    revise(path);
+    const result = await runDistillerPass(
+      root,
+      sessionsDir,
+      config(),
+      deps(vi.fn(async () => empty)),
+      PROJECT_ID,
+    );
+    expect(result.processed).toBe(1);
+    expect(first).toHaveLength(1);
+    expect(readdirSync(join(root, "notes"))).toEqual([manual]);
+    expect(readScopedSummary(root, PROJECT_ID)).not.toContain(learning.title);
   });
 
-  it("cancellation before mutation prevents late note and state writes", async () => {
-    writeAstraSession("session-1", "a durable decision and rationale ".repeat(12));
+  it("rebuild re-extracts unchanged sessions but retirement excludes the entire source despite paraphrasing", async () => {
+    const path = session("source");
+    await runDistillerPass(root, sessionsDir, config(), deps(), PROJECT_ID);
+    const rebuild = deps();
+    await runDistillerPass(
+      root,
+      sessionsDir,
+      config(),
+      { ...rebuild, forceExtraction: true },
+      PROJECT_ID,
+    );
+    expect(rebuild.callModel).toHaveBeenCalledTimes(1);
+    const file = readdirSync(join(root, "notes"))[0];
+    retireNote(root, file, PROJECT_ID);
+    revise(path);
+    const paraphrase = deps(
+      vi.fn(async () =>
+        JSON.stringify({
+          learnings: [{ ...learning, title: "Completely different title" }],
+        }),
+      ),
+    );
+    await runDistillerPass(
+      root,
+      sessionsDir,
+      config(),
+      { ...paraphrase, forceExtraction: true },
+      PROJECT_ID,
+    );
+    expect(paraphrase.callModel).not.toHaveBeenCalled();
+    expect(readScopedSummary(root, PROJECT_ID)).not.toContain(learning.title);
+  });
+
+  it("does not commit malformed, failed or source-changed extraction and retries later", async () => {
+    const path = session("source");
+    const invalid = await runDistillerPass(
+      root,
+      sessionsDir,
+      config(),
+      deps(vi.fn(async () => "not JSON")),
+      PROJECT_ID,
+    );
+    expect(invalid.errors).toHaveLength(1);
+    expect(existsSync(join(root, "distilled.json"))).toBe(false);
+    const failing = await runDistillerPass(
+      root,
+      sessionsDir,
+      config(),
+      deps(
+        vi.fn(async () => {
+          throw new Error("provider failed");
+        }),
+      ),
+      PROJECT_ID,
+    );
+    expect(failing.errors[0]).toContain("provider failed");
+    const changed = await runDistillerPass(
+      root,
+      sessionsDir,
+      config(),
+      deps(
+        vi.fn(async () => {
+          revise(path);
+          return output;
+        }),
+      ),
+      PROJECT_ID,
+    );
+    expect(changed.errors[0]).toContain("source changed");
+    expect(existsSync(join(root, "distilled.json"))).toBe(false);
+    expect(
+      (await runDistillerPass(root, sessionsDir, config(), deps(), PROJECT_ID))
+        .processed,
+    ).toBe(1);
+  });
+
+  it("contains disabled, unavailable and cancelled passes without late writes", async () => {
+    session("source");
+    const client = deps();
+    expect(
+      (
+        await runDistillerPass(
+          root,
+          sessionsDir,
+          config({ enabled: false }),
+          client,
+          PROJECT_ID,
+        )
+      ).skippedReason,
+    ).toBe("distiller disabled");
+    expect(
+      (
+        await runDistillerPass(
+          root,
+          sessionsDir,
+          config(),
+          { ...client, callModel: null },
+          PROJECT_ID,
+        )
+      ).skippedReason,
+    ).toBe("no distiller model");
     const abort = new AbortController();
-    const result = await runDistillerPass(root, sessionsDir, config(), {
-      callModel: async () => { abort.abort(); return "- late extraction"; },
-      log: () => {}, signal: abort.signal, now: () => NOW,
-    }, PROJECT_ID);
-    expect(result.digest).toBe("cancelled");
-    expect(readdirSync(join(root, "notes"))).toHaveLength(0);
-  });
-});
-
-describe("scoped digest recovery", () => {
-  it("rebuilds a deleted digest cache even when its successful fingerprint still matches", async () => {
-    writeNote(root, { title: "current", body: "CURRENT DECISION", project: PROJECT, projectId: PROJECT_ID, scope: "project" });
-    await runDistillerPass(root, sessionsDir, config(), { callModel: model(), log: () => {}, now: () => NOW }, PROJECT_ID);
-    const cache = join(root, "digests", `${digestScopeKey({ kind: "project", projectId: PROJECT_ID }).replace(":", "-")}.md`);
-    expect(existsSync(cache)).toBe(true);
-    rmSync(cache);
-
-    const rebuildingModel = model();
-    const result = await runDistillerPass(root, sessionsDir, config(), { callModel: rebuildingModel, log: () => {}, now: () => NOW }, PROJECT_ID);
-    expect(result.digest).toBe("updated");
-    expect(rebuildingModel).toHaveBeenCalledTimes(1);
-    expect(existsSync(cache)).toBe(true);
-  });
-
-  it("does not inject a stale successful digest after removed knowledge and a failed consolidation", async () => {
-    const session = writeAstraSession("session-1", "a durable obsolete decision ".repeat(12));
-    writeNote(root, { title: "manual source", body: "manual surviving fact", project: PROJECT, projectId: PROJECT_ID, scope: "project" });
-    await runDistillerPass(root, sessionsDir, config(), {
-      callModel: async (prompt) => prompt.includes("TRANSCRIPT DATA")
-        ? "- GENERATED-KNOWLEDGE-TO-REMOVE"
-        : "- STALE-GENERATED-KNOWLEDGE [notes/generated.md]",
-      log: () => {}, now: () => NOW,
-    }, PROJECT_ID);
-    expect(readScopedSummary(root, PROJECT_ID)).toContain("STALE-GENERATED-KNOWLEDGE");
-
-    writeFileSync(session, `${readFileSync(session, "utf8")}\n${JSON.stringify({ type: "message", message: { role: "user", content: "correction removes the generated knowledge" } })}\n`);
-    utimesSync(session, new Date(NOW - 12 * 3_600_000), new Date(NOW - 12 * 3_600_000));
-    const failed = await runDistillerPass(root, sessionsDir, config(), {
-      callModel: async (prompt) => {
-        if (prompt.includes("TRANSCRIPT DATA")) return "NONE";
-        throw new Error("consolidation failed");
+    const result = await runDistillerPass(
+      root,
+      sessionsDir,
+      config(),
+      {
+        ...client,
+        signal: abort.signal,
+        callModel: async () => {
+          abort.abort();
+          return output;
+        },
       },
-      log: () => {}, now: () => NOW,
-    }, PROJECT_ID);
-    expect(failed.digest).toBe("failed");
-    const summary = readScopedSummary(root, PROJECT_ID);
-    expect(summary).not.toContain("STALE-GENERATED-KNOWLEDGE");
-    expect(summary).toContain("manual source");
-  });
-
-  it("retries a failed digest with no new sessions and sends only current-project or explicit-global sources", async () => {
-    writeNote(root, { title: "current", body: "CURRENT DECISION", project: PROJECT, projectId: PROJECT_ID, scope: "project" });
-    writeNote(root, { title: "foreign", body: "FOREIGN CONFLICT", project: "/foreign", projectId: "foreign-id", scope: "project" });
-    writeNote(root, { title: "global", body: "GLOBAL PREFERENCE", scope: "global" });
-    const firstPrompts: string[] = [];
-    const failed = await runDistillerPass(root, sessionsDir, config(), {
-      callModel: async (prompt) => { firstPrompts.push(prompt); throw new Error("provider failed"); },
-      log: () => {}, now: () => NOW,
-    }, PROJECT_ID);
-    expect(failed.digest).toBe("failed");
-    expect(searchPocket(root, "CURRENT DECISION", PROJECT_ID, 10)[0]?.title).toBe("current");
-
-    const retryPrompts: string[] = [];
-    const retried = await runDistillerPass(root, sessionsDir, config(), {
-      callModel: async (prompt) => { retryPrompts.push(prompt); return "- recovered [notes/source.md]"; },
-      log: () => {}, now: () => NOW,
-    }, PROJECT_ID);
-    expect(retried.digest).toBe("updated");
-    expect(retryPrompts).toHaveLength(2);
-    const projectPrompt = retryPrompts.find((prompt) => prompt.includes(`project ${PROJECT_ID}`))!;
-    const globalPrompt = retryPrompts.find((prompt) => prompt.includes("explicit global notes"))!;
-    expect(projectPrompt).toContain("CURRENT DECISION");
-    expect(projectPrompt).not.toContain("FOREIGN CONFLICT");
-    expect(projectPrompt).not.toContain("GLOBAL PREFERENCE");
-    expect(globalPrompt).toContain("GLOBAL PREFERENCE");
-    expect(globalPrompt).not.toContain("CURRENT DECISION");
-    expect(readScopedSummary(root, PROJECT_ID)).toContain("recovered");
+      PROJECT_ID,
+    );
+    expect(result.status).toBe("cancelled");
+    expect(readdirSync(join(root, "notes"))).toHaveLength(0);
+    expect(existsSync(join(root, "distilled.json"))).toBe(false);
   });
 });

@@ -1,214 +1,305 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-
-import { createDigestSnapshot, digestScopeKey, ensureLayout, generatedNoteFile, readScopedSummary, readSummaryCapped, rerenderSummary, searchPocket, updateDigest, updateScopedDigest, writeNote } from "../src/store.js";
+import {
+  ensureLayout,
+  EXTRACTION_POLICY_VERSION,
+  generatedNoteFile,
+  readScopedSummary,
+  replaceGeneratedNotes,
+  retiredSessionIds,
+  retireNote,
+  searchPocket,
+  writeNote,
+  type NoteInput,
+} from "../src/store.js";
 
 let root: string;
-
+const PROJECT = "/repo";
+const input = (overrides: Partial<NoteInput> = {}): NoteInput => ({
+  kind: "pitfall",
+  title: "Find the registry shadow copy",
+  body: "When the workspace resolves stale code, inspect nested node_modules before changing source.",
+  project: PROJECT,
+  projectId: PROJECT,
+  ...overrides,
+});
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "pocket-store-"));
 });
-
 afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-describe("store layout", () => {
-  it("creates SUMMARY.md, POCKET.md, and notes/ on first use", () => {
-    ensureLayout(root);
-    expect(readFileSync(join(root, "POCKET.md"), "utf8")).toContain("Registry");
-    expect(readFileSync(join(root, "SUMMARY.md"), "utf8")).toContain("No notes yet");
-  });
-});
+function legacy(file: string, body: string, metadata = ""): void {
+  ensureLayout(root);
+  writeFileSync(
+    join(root, "notes", file),
+    `---\nproject: ${PROJECT}\nproject_id: ${PROJECT}\nscope: project\n${metadata}---\n\n# Legacy fluid description\n\n${body}\n`,
+  );
+}
+const source = {
+  sessionId: "session",
+  sourcePath: "/sessions/session.jsonl",
+  sourceUpdatedAt: "2026-09-01T00:00:00Z",
+  sourceSize: 123,
+  sourceRevision: "1:123",
+};
 
-describe("writeNote", () => {
-  it("writes a note file with frontmatter, a registry line, and a refreshed summary", () => {
-    const file = writeNote(root, {
-      title: "Use major-only ranges",
-      body: "Inter-package deps use ^0 / ^2 carets.",
-      keywords: ["deps", "versioning"],
-      project: "/home/nathan/dev/pi-extensions",
+describe("canonical learning store", () => {
+  it("writes versioned project-only learning and registry, never aggregate summaries", () => {
+    const file = writeNote(
+      root,
+      input({ evidence: "packages/example/src/loader.ts: resolveModule" }),
+    );
+    const text = readFileSync(join(root, "notes", file), "utf8");
+    expect(text).toContain("learning_version: 1");
+    expect(text).toContain("kind: pitfall");
+    expect(text).toContain("scope: project");
+    expect(readFileSync(join(root, "POCKET.md"), "utf8")).toContain(file);
+    expect(existsSync(join(root, "SUMMARY.md"))).toBe(false);
+    expect(existsSync(join(root, "digests"))).toBe(false);
+    expect(() =>
+      writeNote(root, { ...input(), scope: "global" } as unknown as NoteInput),
+    ).toThrow("project-only");
+  });
+
+  it("keeps legacy fluid reference-only descriptions out even beside newer eligible learning", () => {
+    legacy(
+      "fluid.md",
+      "Fluid is reference-only; do not use it in live delivery.",
+    );
+    writeNote(
+      root,
+      input({
+        title: "Locate fluid fixture parsing",
+        kind: "navigation",
+        body: "The tricky fixture parser lives in src/fixtures/parse.ts; search parseFixture rather than fluid.",
+      }),
+    );
+    const summary = readScopedSummary(root, PROJECT);
+    expect(summary).toContain("Locate fluid fixture parsing");
+    expect(summary).not.toContain("reference-only");
+    expect(searchPocket(root, "fluid", PROJECT, 10)).toHaveLength(1);
+    expect(searchPocket(root, "fluid", PROJECT, 10, false, "all")).toHaveLength(
+      1,
+    );
+    const history = searchPocket(
+      root,
+      "reference-only",
+      PROJECT,
+      10,
+      false,
+      "current",
+      true,
+    );
+    expect(history[0]).toMatchObject({
+      historical: true,
+      noteFile: "fluid.md",
     });
-    const note = readFileSync(join(root, "notes", file), "utf8");
-    expect(note).toContain("project: /home/nathan/dev/pi-extensions");
-    expect(note).toContain("keywords: [deps, versioning]");
-    expect(note).toContain("# Use major-only ranges");
-
-    const registry = readFileSync(join(root, "POCKET.md"), "utf8");
-    expect(registry).toContain(`- [Use major-only ranges](notes/${file}) — project — pi-extensions`);
-
-    const summary = readFileSync(join(root, "SUMMARY.md"), "utf8");
-    expect(summary).toContain("Use major-only ranges");
   });
 
-  it("preserves pinned and digest sections across mechanical re-renders", () => {
-    writeNote(root, { title: "first", body: "one" });
-    const summaryPath = join(root, "SUMMARY.md");
-    const withBlocks = readFileSync(summaryPath, "utf8")
-      .replace(/(<!-- pocket:pinned:start -->)\n/, "$1\nAlways be terse.\n")
-      .replace(/(<!-- pocket:digest:start -->)\n[\s\S]*?\n(<!-- pocket:digest:end -->)/, "$1\n- digested truth\n$2");
-    writeFileSync(summaryPath, withBlocks, "utf8");
-
-    writeNote(root, { title: "second", body: "two" });
-    const summary = readFileSync(summaryPath, "utf8");
-    expect(summary).toContain("Always be terse.");
-    expect(summary).toContain("- digested truth");
-    expect(summary).toContain("second");
-  });
-});
-
-describe("updateDigest", () => {
-  it("replaces only the digest block", () => {
-    writeNote(root, { title: "first", body: "one" });
-    expect(updateDigest(root, "- consolidated")).toBe(true);
-    const summary = readFileSync(join(root, "SUMMARY.md"), "utf8");
-    expect(summary).toContain("- consolidated");
-    expect(summary).toContain("first");
-  });
-});
-
-describe("searchPocket", () => {
-  it("finds notes by keyword across registry and bodies", () => {
-    writeNote(root, { title: "alpha decision", body: "chose sqlite for state", keywords: ["sqlite"], project: "/p/a" });
-    writeNote(root, { title: "beta convention", body: "never pin patch floors", project: "/p/b" });
-    const hits = searchPocket(root, "sqlite", "/p/a", 10, false, "all");
-    expect(hits).toHaveLength(1);
-    expect(hits[0].title).toBe("alpha decision");
-  });
-
-  it("ranks current-project body hits first", () => {
-    writeNote(root, { title: "other project", body: "shared keyword here", project: "/p/other" });
-    writeNote(root, { title: "this project", body: "shared keyword here", project: "/p/current" });
-    // Force both through the body-search path with a term absent from the registry lines.
-    const hits = searchPocket(root, "shared", "/p/current", 10, false, "all");
-    expect(hits[0]?.title).toBe("this project");
-  });
-
-  it("filters foreign and unknown notes before limits while explicit all recall retains provenance", () => {
-    writeNote(root, { title: "repo A", body: "conflict choose sqlite", project: "/repo/a", projectId: "repo-a", scope: "project" });
-    writeNote(root, { title: "repo B", body: "conflict choose files", project: "/repo/b", projectId: "repo-b", scope: "project" });
-    writeNote(root, { title: "global preference", body: "conflict prefer concise output", scope: "global" });
-    writeFileSync(join(root, "notes", "legacy-unknown.md"), "# Unknown legacy\n\nconflict old note\n", "utf8");
-
-    const current = searchPocket(root, "conflict", "repo-a", 10);
-    expect(current.map((hit) => hit.title)).toEqual(["repo A", "global preference"]);
-    const all = searchPocket(root, "conflict", "repo-a", 10, false, "all");
-    expect(all.map((hit) => hit.title)).toEqual(expect.arrayContaining(["repo A", "repo B", "global preference", "Unknown legacy"]));
-    expect(all.find((hit) => hit.title === "Unknown legacy")?.scope).toBe("unknown");
+  it("filters legacy generated, global, foreign and unsupported kinds before the result limit", () => {
+    writeNote(root, input({ title: "Current signal", body: "needle active" }));
+    writeNote(
+      root,
+      input({
+        title: "Foreign signal",
+        body: "needle foreign",
+        project: "/foreign",
+        projectId: "/foreign",
+      }),
+    );
+    legacy("global.md", "needle global", "scope: global\n");
+    // Replace scope rather than relying on duplicate frontmatter interpretation.
+    const globalPath = join(root, "notes", "global.md");
+    writeFileSync(
+      globalPath,
+      readFileSync(globalPath, "utf8").replace("scope: project\n", ""),
+    );
+    legacy(
+      "old-extraction.md",
+      "needle old extraction",
+      "learning_version: 1\nkind: pitfall\nsource: distilled\n",
+    );
+    legacy(
+      "preference.md",
+      "needle preference",
+      "learning_version: 1\nkind: preference\n",
+    );
+    expect(searchPocket(root, "needle", PROJECT, 1)[0]?.title).toBe(
+      "Current signal",
+    );
+    expect(
+      searchPocket(root, "needle", PROJECT, 10, false, "all"),
+    ).toHaveLength(2);
+    expect(
+      searchPocket(root, "needle", PROJECT, 10, false, "current", true),
+    ).toHaveLength(4);
+    const summary = readScopedSummary(root, PROJECT);
+    expect(summary).not.toContain("foreign");
+    expect(summary).not.toContain("old extraction");
+    expect(summary).not.toContain("preference");
   });
 
-  it("builds scoped digest inputs and injection without reading the mixed legacy SUMMARY digest", () => {
-    writeNote(root, { title: "repo A", body: "choose sqlite", projectId: "repo-a", project: "/repo/a", scope: "project" });
-    writeNote(root, { title: "repo B", body: "choose files", projectId: "repo-b", project: "/repo/b", scope: "project" });
-    writeNote(root, { title: "global", body: "prefer concise output", scope: "global" });
-    updateDigest(root, "FOREIGN MIXED LEGACY DIGEST");
-
-    const project = createDigestSnapshot(root, { kind: "project", projectId: "repo-a" });
-    const global = createDigestSnapshot(root, { kind: "global" });
-    expect(project.promptSource).toContain("choose sqlite");
-    expect(project.promptSource).not.toContain("choose files");
-    expect(project.promptSource).not.toContain("prefer concise");
-    expect(global.promptSource).toContain("prefer concise");
-    updateScopedDigest(root, { kind: "project", projectId: "repo-a" }, "- project digest [notes/a.md]");
-    updateScopedDigest(root, { kind: "global" }, "- global digest [notes/g.md]");
-    writeFileSync(join(root, "distilled.json"), JSON.stringify({
-      sessions: {},
-      digestFingerprints: {
-        [digestScopeKey({ kind: "project", projectId: "repo-a" })]: project.fingerprint,
-        [digestScopeKey({ kind: "global" })]: global.fingerprint,
-      },
-    }));
-    const injected = readScopedSummary(root, "repo-a");
-    expect(injected).toContain("project digest");
-    expect(injected).toContain("global digest");
-    expect(injected).not.toContain("FOREIGN MIXED");
-    expect(injected).not.toContain("repo B");
+  it("enforces whole-card input limits and rejects obvious preference payloads", () => {
+    expect(() => writeNote(root, input({ body: "x".repeat(1601) }))).toThrow(
+      "body",
+    );
+    expect(() => writeNote(root, input({ title: "x".repeat(161) }))).toThrow(
+      "title",
+    );
+    expect(() =>
+      writeNote(root, input({ title: "bad\nkind: preference" })),
+    ).toThrow("single line");
+    expect(() =>
+      writeNote(root, input({ body: "The user prefers concise responses." })),
+    ).toThrow("preferences");
+    expect(() =>
+      writeNote(root, {
+        ...input(),
+        kind: "preference",
+      } as unknown as NoteInput),
+    ).toThrow("kind");
   });
 
-  it("returns body content for metadata matches, honors full excerpts, and searches old files", () => {
-    ensureLayout(root);
-    writeFileSync(join(root, "notes", "metadata-match.md"), [
-      "---",
-      "created: 2026-01-01T00:00:00.000Z",
-      "updated: 2026-01-01T00:00:00.000Z",
-      "project: unknown",
-      "scope: global",
-      `source_path: ${"long/source/header/".repeat(40)}`,
-      "keywords: [registry-keyword]",
-      "---",
-      "",
-      "# Different title",
-      "",
-      `BODY-MUST-APPEAR ${"x".repeat(1000)}`,
-      "",
-    ].join("\n"));
-    const summarized = searchPocket(root, "registry-keyword", "project", 10);
-    expect(summarized[0]?.excerpt).toContain("BODY-MUST-APPEAR");
-    const full = searchPocket(root, "registry-keyword", "project", 10, true);
-    expect(full[0]!.excerpt.length).toBeGreaterThan(summarized[0]!.excerpt.length);
-
-    for (let i = 0; i < 205; i++) {
-      writeFileSync(join(root, "notes", `legacy-${String(i).padStart(3, "0")}.md`), `---\nproject: /legacy/${i}\n---\n\n# Legacy ${i}\n\n${i === 0 ? "OLDEST-SIGNAL" : "ordinary"}\n`);
-    }
-    expect(searchPocket(root, "OLDEST-SIGNAL", "project", 10, false, "all")[0]?.title).toBe("Legacy 0");
-  });
-
-  it("requires all query terms to match", () => {
-    writeNote(root, { title: "alpha", body: "sqlite state", keywords: ["sqlite"] });
-    expect(searchPocket(root, "sqlite missing-term", undefined, 10, false, "all")).toHaveLength(0);
-  });
-});
-
-describe("digest snapshot ordering", () => {
-  it("caps by note time so a recent generated correction and manual note survive arbitrary filenames", () => {
+  it("renders only complete source-linked cards, skips oversized cards, and considers older manual notes beyond 200 inputs", () => {
     ensureLayout(root);
     for (let i = 0; i < 205; i++) {
-      const date = "2030-01-01T00:00:00.000Z";
-      writeFileSync(join(root, "notes", generatedNoteFile(`session-${i}`)), [
-        "---", `created: ${date}`, `updated: ${date}`, "project: /repo", "project_id: repo", "scope: project", "source: distilled", "---",
-        "", `# Generated ${i}`, "", i === 0 ? "old correction" : `body ${i}`, "",
-      ].join("\n"));
+      legacy(
+        `auto-${i}.md`,
+        "x".repeat(1500),
+        `learning_version: 1\nkind: pitfall\nsource: distilled\nextraction_policy: ${EXTRACTION_POLICY_VERSION}\nupdated: 2030-01-01T00:00:00Z\n`,
+      );
     }
-    writeFileSync(join(root, "notes", generatedNoteFile("recent-correction")), [
-      "---", "created: 2025-01-01T00:00:00.000Z", "updated: 2031-01-01T00:00:00.000Z", "project: /repo", "project_id: repo", "scope: project", "source: distilled", "---",
-      "", "# Corrected generated title", "", "RECENT-CORRECTION-MUST-APPEAR", "",
-    ].join("\n"));
-    writeFileSync(join(root, "notes", "000-manual.md"), [
-      "---", "created: 2030-01-01T00:00:00.000Z", "updated: 2030-01-01T00:00:00.000Z", "project: /repo", "project_id: repo", "scope: project", "source: agent", "---",
-      "", "# Manual title must survive", "", "MANUAL-MUST-APPEAR", "",
-    ].join("\n"));
-
-    const snapshot = createDigestSnapshot(root, { kind: "project", projectId: "repo" });
-    expect(snapshot.noteCount).toBe(200);
-    expect(snapshot.promptSource).toContain("TITLE: Corrected generated title");
-    expect(snapshot.promptSource).toContain("RECENT-CORRECTION-MUST-APPEAR");
-    expect(snapshot.promptSource).toContain("TITLE: Manual title must survive");
-    expect(snapshot.promptSource).toContain("MANUAL-MUST-APPEAR");
+    const old = writeNote(
+      root,
+      input({
+        title: "Old but useful navigation",
+        kind: "navigation",
+        body: "Search hiddenEntry in src/entry.ts for the actual route.",
+      }),
+      new Date("2020-01-01"),
+    );
+    const summary = readScopedSummary(root, PROJECT, 600);
+    expect(summary.length).toBeLessThanOrEqual(600);
+    expect(summary).toContain("2020-01-01 · navigation");
+    expect(summary).toContain(`[source](notes/${old})`);
+    expect(summary).toContain("actual route.");
+    expect(summary).toContain("205 active learning(s) skipped");
+    expect(summary).not.toContain("xxx");
+    expect(readScopedSummary(root, PROJECT).length).toBeLessThanOrEqual(6000);
+    expect(readScopedSummary(root, PROJECT, 10)).toBe("");
   });
-});
 
-describe("readSummaryCapped", () => {
-  it("truncates oversized summaries with a pointer to the registry", () => {
-    ensureLayout(root);
-    writeFileSync(join(root, "SUMMARY.md"), "x".repeat(500), "utf8");
-    const capped = readSummaryCapped(root, 100);
-    expect(capped.length).toBeLessThan(200);
-    expect(capped).toContain("summary truncated");
+  it("updates manual notes, retires superseded learning, and forbids mutation path escapes or foreign updates", () => {
+    const first = writeNote(root, input());
+    const updated = writeNote(
+      root,
+      input({ body: "Revised technical clue." }),
+      undefined,
+      { replace: first },
+    );
+    expect(updated).toBe(first);
+    const next = writeNote(
+      root,
+      input({ title: "Replacement technical clue" }),
+      undefined,
+      { supersedes: [first] },
+    );
+    expect(readScopedSummary(root, PROJECT)).not.toContain(
+      "Revised technical clue.",
+    );
+    expect(searchPocket(root, "Revised", PROJECT, 10)).toHaveLength(0);
+    expect(
+      searchPocket(root, "Revised", PROJECT, 10, false, "current", true)[0]
+        ?.retired,
+    ).toBe(true);
+    expect(() => retireNote(root, "../config.md", PROJECT)).toThrow("filename");
+    expect(() => retireNote(root, next, "/foreign")).toThrow(
+      "current repository",
+    );
+    expect(() =>
+      writeNote(root, input(), undefined, { replace: "../escape.md" }),
+    ).toThrow("filename");
   });
-});
 
-describe("rerenderSummary", () => {
-  it("caps the recent-notes index at 20 entries", () => {
-    ensureLayout(root);
-    for (let i = 0; i < 25; i++) {
-      writeNote(root, { title: `note-${String(i).padStart(2, "0")}`, body: "b" }, new Date(2026, 0, i + 1));
+  it("replaces a stable generated set, preserves manual notes, and never resurrects a retired source under paraphrased titles", () => {
+    const manual = writeNote(root, input());
+    const first = replaceGeneratedNotes(
+      root,
+      [input({ title: "Generated clue" }), input({ title: "Surviving clue" })],
+      source,
+    );
+    expect(first[0]).toBe(generatedNoteFile(source.sessionId, 0));
+    expect(readFileSync(join(root, "notes", first[0]), "utf8")).toContain(
+      `extraction_policy: ${EXTRACTION_POLICY_VERSION}`,
+    );
+    const revision = replaceGeneratedNotes(
+      root,
+      [input({ title: "Generated clue", body: "Updated diagnostic." })],
+      { ...source, sourceRevision: "2:124" },
+    );
+    expect(revision[0]).toBe(first[0]);
+    expect(existsSync(join(root, "notes", first[1]))).toBe(false);
+    expect(existsSync(join(root, "notes", manual))).toBe(true);
+    retireNote(root, revision[0], PROJECT);
+    replaceGeneratedNotes(
+      root,
+      [
+        input({
+          title: "Entirely paraphrased diagnostic",
+          body: "A new phrasing of the old fact.",
+        }),
+      ],
+      source,
+    );
+    expect(retiredSessionIds(root).has(source.sessionId)).toBe(true);
+    expect(readScopedSummary(root, PROJECT)).not.toContain("paraphrased");
+    expect(readScopedSummary(root, PROJECT)).not.toContain(
+      "Updated diagnostic",
+    );
+    expect(() =>
+      writeNote(root, input(), undefined, { replace: revision[0] }),
+    ).toThrow("generated");
+  });
+
+  it("excludes learning sourced from the current session in recall including explicit history", () => {
+    replaceGeneratedNotes(
+      root,
+      [input({ body: "current-session needle" })],
+      source,
+    );
+    for (const exclude of [
+      { id: source.sessionId },
+      { path: source.sourcePath },
+    ]) {
+      expect(
+        searchPocket(root, "needle", PROJECT, 10, false, "all", true, exclude),
+      ).toHaveLength(0);
     }
-    rerenderSummary(root);
-    const summary = readFileSync(join(root, "SUMMARY.md"), "utf8");
-    const recent = summary.split("## Recent notes")[1];
-    expect(recent).toContain("note-24");
-    expect(recent).not.toContain("note-00");
+    expect(searchPocket(root, "needle", PROJECT, 10)).toHaveLength(1);
+  });
+
+  it("searches complete content but returns honestly bounded excerpts", () => {
+    writeNote(
+      root,
+      input({
+        title: "Long diagnostic clue",
+        body: `begin ${"x".repeat(1400)} needle end`,
+      }),
+    );
+    const short = searchPocket(root, "needle", PROJECT, 10)[0];
+    const larger = searchPocket(root, "needle", PROJECT, 10, true)[0];
+    expect(short.excerpt).toContain("needle");
+    expect(larger.excerpt.length).toBeGreaterThan(short.excerpt.length);
+    expect(searchPocket(root, "needle absent", PROJECT, 10)).toHaveLength(0);
   });
 });

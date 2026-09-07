@@ -1,8 +1,8 @@
 {
   "name": "@nklisch/pi-astral-pocket",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": false,
-  "description": "Model-gated note pocket and session recall for gpt-6-astra",
+  "description": "Repository navigation clues and hard-won technical learnings for gpt-6-astra",
   "type": "module",
   "author": {
     "name": "Nathan Klisch"
