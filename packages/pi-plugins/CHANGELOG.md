@@ -1,3 +1,9 @@
+## v0.8.5 — 2026-09-08
+
+### Fixed
+
+- Bundle subagents `18.2.0-nklisch.2` with blocking-only child command execution and persistent exclusion of wake-dependent job tools.
+
 ## v0.8.4 — 2026-09-06
 
 ### Fixed

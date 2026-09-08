@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.1 — 2026-09-08
+
+### Fixed
+
+- Bundle Plugin Host `0.8.5` with subagents `18.2.0-nklisch.2`, plus background tasks `0.1.8`, so children await blocking command results rather than ending their run to await a job wake-up. Parent asynchronous work remains unchanged.
+
 ## v0.5.0 — 2026-09-07
 
 ### Changed

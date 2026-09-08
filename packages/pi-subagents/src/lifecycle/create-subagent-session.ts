@@ -4,7 +4,7 @@
  * `createSubagentSession()` does the assembly portion that the old runner's
  * `runAgent()` did up front: detect the environment, assemble the session config,
  * create the SDK session, publish `spawning`/`session-created`, bind extensions,
- * and apply the recursion guard. It returns a fully usable `SubagentSession` —
+ * and apply the parent-only tool boundary. It returns a fully usable `SubagentSession` —
  * `Subagent` then only coordinates (turn loop, steer, dispose).
  *
  * The factory takes a resolved `cwd` value, never the WorkspaceProvider: `cwd`
@@ -27,11 +27,11 @@ import type { ParentSessionInfo, ShellExec, SubagentType, ThinkingLevel } from "
 import { PARENT_ONLY_TOOL_NAMES, PARENT_ONLY_TOOL_SET } from "#src/tools/parent-tool-registry";
 
 /**
- * Apply the recursion guard: remove this extension's dispatch tools from the
+ * Apply the parent-only tool boundary: remove orchestration and wake-dependent job tools from the
  * child's active set. Runs after `bindExtensions` so extension-registered tools
  * are also covered. Unconditional: children always load the parent's extensions.
  */
-function applyRecursionGuard(session: AgentSession): void {
+function applyParentToolBoundary(session: AgentSession): void {
   const filtered = session
     .getActiveToolNames()
     .filter((t) => !PARENT_ONLY_TOOL_SET.has(t));
@@ -141,7 +141,7 @@ export interface CreateSubagentSessionParams {
 
 /**
  * Build a born-complete SubagentSession: assemble config, create the SDK
- * session, publish lifecycle events, bind extensions, apply the recursion guard.
+ * session, publish lifecycle events, bind extensions, apply the parent-only tool boundary.
  */
 export async function createSubagentSession(
   params: CreateSubagentSessionParams,
@@ -236,9 +236,9 @@ export async function createSubagentSession(
     deps.lifecycle.sessionCreated({ sessionId, parentSessionId });
     // Bind extensions so that session_start fires and extensions can initialize.
     await session.bindExtensions({});
-    // Apply recursion guard after bindExtensions so extension-registered tools
+    // Apply parent-only tool boundary after bindExtensions so extension-registered tools
     // are included in the post-bind active set.
-    applyRecursionGuard(session);
+    applyParentToolBoundary(session);
   } catch (err) {
     // Binding failed after session-created — shut extensions down, dispose the
     // SDK session, and unregister the child before rethrowing. Awaiting keeps a

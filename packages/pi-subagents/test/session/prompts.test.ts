@@ -10,6 +10,16 @@ const noGit: EnvInfo = { isGitRepo: false, branch: "", platform: "linux" };
 const config = (overrides: Partial<AgentConfig> = {}): AgentConfig => ({ name: "custom", description: "Custom", systemPrompt: "Custom instructions", promptMode: "replace", ...overrides });
 
 describe("buildAgentPrompt", () => {
+  it.each(["append", "replace"] as const)("requires blocking work despite inherited wake-up instructions in %s mode", (promptMode) => {
+    const parent = "Use background for tests and end the turn to await a wake-up.";
+    const prompt = buildAgentPrompt(config({ promptMode }), "/workspace", env, parent);
+    expect(prompt.startsWith(parent)).toBe(true);
+    expect(prompt).toContain("Use blocking tool calls");
+    expect(prompt).toContain("background, monitor, and jobs are unavailable");
+    expect(prompt).toContain("Do not end your response merely to wait for a wake-up");
+    expect(prompt.indexOf("# Child execution")).toBeGreaterThan(prompt.indexOf("Custom instructions"));
+  });
+
   it("includes environment context", () => {
     const prompt = buildAgentPrompt(registry.resolveAgentConfig("general-purpose"), "/workspace", env);
     expect(prompt).toContain("/workspace");

@@ -45,8 +45,10 @@ concrete seams; neither justifies a generic hook framework.
 ### Core invariants
 
 The core removes parent-only orchestration tools from children to prevent recursive
-orchestration. `src/tools/parent-tool-registry.ts` owns that set. Children otherwise
-use registration-open extension tooling with the supported denylist; permission
+orchestration, and background-job tools because a later wake-up is not owned by
+the child's settled run. Children use blocking command calls instead.
+`src/tools/parent-tool-registry.ts` owns that set. Children otherwise use
+registration-open extension tooling with the supported denylist; permission
 policy remains a companion concern.
 
 The composition test is the same with neither companion, only permissions, only

@@ -243,7 +243,7 @@ describe("joined and detached execution control", () => {
 
   it("uses one parent-only tool registry for recursion filtering", () => {
     expect(PARENT_ONLY_TOOL_NAMES).toEqual([
-      "subagent", "resume_subagent", "stop_subagent", "steer_subagent", "list_subagents", "get_subagent_result", "query_subagent_session",
+      "subagent", "resume_subagent", "stop_subagent", "steer_subagent", "list_subagents", "get_subagent_result", "query_subagent_session", "background", "monitor", "jobs",
     ]);
     for (const name of PARENT_ONLY_TOOL_NAMES) expect(PARENT_ONLY_TOOL_SET.has(name)).toBe(true);
   });

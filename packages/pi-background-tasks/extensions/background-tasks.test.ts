@@ -78,6 +78,7 @@ function makeFakePi(injectedExec?: (command: string, args: string[]) => Promise<
   const handlers: Record<string, Array<(event: unknown) => unknown>> = {};
 
   const pi = {
+    getActiveTools: () => [...tools.keys()],
     registerTool: (def: RegisteredTool) => {
       tools.set(def.name, def);
     },
@@ -643,6 +644,16 @@ describe("session-start system-prompt nudge (before_agent_start)", () => {
     const out = await hs[0]({ type: "before_agent_start", systemPrompt: base });
     return (out as { systemPrompt?: string })?.systemPrompt ?? base;
   }
+
+  test("does not advertise wake-ups when launch tools are inactive, and resumes guidance when enabled", async () => {
+    const { pi, handlers } = makeFakePi();
+    const handler = handlers.before_agent_start[0];
+    pi.getActiveTools = () => ["bash", "read", "jobs"];
+    expect(await handler({ systemPrompt: BASE })).toBeUndefined();
+    pi.getActiveTools = () => ["bash", "background", "monitor", "jobs"];
+    expect((await handler({ systemPrompt: BASE }) as { systemPrompt: string }).systemPrompt)
+      .toContain("Long-Running & Concurrent Work");
+  });
 
   test("appends the explainer to the base prompt (does NOT wipe it)", async () => {
     // Returning { systemPrompt } wholesale-replaces; the handler MUST preserve

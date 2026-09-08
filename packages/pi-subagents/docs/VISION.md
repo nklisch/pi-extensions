@@ -25,9 +25,11 @@ its shape is a hard compatibility surface. The published package includes a
 narrow built-in operator UI: the detached status widget, session navigator, and
 settings command. Every subagent status surface identifies the exact effective
 model, exact effective thinking level, active or final runtime, run id, delivery
-mode, and terminal reason when one exists. Parent-only lifecycle tools are
-centrally registered and removed from child tool definitions, preventing
-recursive orchestration while preserving ordinary inherited extension tools.
+mode, and terminal reason when one exists. Parent-only orchestration and background-job tools are
+centrally listed and removed from child tool definitions, preventing
+recursive orchestration and untracked wake-up runs while preserving ordinary
+inherited extension tools. Children await command results within their tracked
+run; the parent can still launch children with detached delivery.
 The package excludes agent-definition editors, wizards, and a bespoke
 conversation viewer; ADR 0004 defines the narrow operator UI contract.
 

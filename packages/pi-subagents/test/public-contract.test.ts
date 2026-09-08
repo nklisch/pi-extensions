@@ -27,7 +27,7 @@ describe("packaged public declaration contract", () => {
   });
 
   it("keeps the parent-only registry exact and set-backed", () => {
-    expect(PARENT_ONLY_TOOL_NAMES).toEqual(["subagent", "resume_subagent", "stop_subagent", "steer_subagent", "list_subagents", "get_subagent_result", "query_subagent_session"]);
+    expect(PARENT_ONLY_TOOL_NAMES).toEqual(["subagent", "resume_subagent", "stop_subagent", "steer_subagent", "list_subagents", "get_subagent_result", "query_subagent_session", "background", "monitor", "jobs"]);
     expect([...PARENT_ONLY_TOOL_SET]).toEqual([...PARENT_ONLY_TOOL_NAMES]);
     expect(PARENT_ONLY_TOOL_NAMES.every((name) => PARENT_ONLY_TOOL_SET.has(name))).toBe(true);
   });

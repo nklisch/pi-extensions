@@ -1,6 +1,6 @@
 {
   "name": "@nklisch/pi-plugins",
-  "version": "0.8.4",
+  "version": "0.8.5",
   "private": false,
   "description": "A small filesystem-first marketplace and plugin host for Pi.",
   "license": "MIT",
@@ -63,7 +63,7 @@
   ],
   "dependencies": {
     "@nklisch/pi-mcp-adapter": "2.21.0-nklisch.4",
-    "@nklisch/pi-subagents": "18.2.0-nklisch.1",
+    "@nklisch/pi-subagents": "18.2.0-nklisch.2",
     "jiti": "2.7.0"
   },
   "devDependencies": {

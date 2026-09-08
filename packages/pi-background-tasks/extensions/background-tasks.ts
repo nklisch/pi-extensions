@@ -209,6 +209,7 @@ type PiApi = {
     },
     options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
   ) => void | Promise<void>;
+  getActiveTools?: () => string[];
   appendEntry?: (customType: string, data?: unknown) => void;
   registerTool?: (def: ToolDefinition) => void;
   registerCommand?: (name: string, options: { description: string; handler: (args: string | undefined, ctx: ToolContext) => void }) => void;
@@ -1042,6 +1043,10 @@ export default function backgroundTasksExtension(pi: PiApi): void {
   // turn, so this never sees our own prior append under normal single
   // registration; the header check is a cheap double-registration guard.
   pi.on?.("before_agent_start", (event) => {
+    // Child sessions exclude wake-dependent launch tools. Do not add guidance
+    // that tells them to end their tracked run and await an unowned wake-up.
+    const activeTools = pi.getActiveTools?.();
+    if (activeTools && !activeTools.some((name) => name === "background" || name === "monitor")) return;
     const base = event.systemPrompt ?? "";
     if (base.includes(SYSTEM_PROMPT_EXPLAINER_HEADER)) return;
     return { systemPrompt: `${base}\n\n${SYSTEM_PROMPT_EXPLAINER}` };

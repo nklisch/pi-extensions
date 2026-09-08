@@ -98,6 +98,7 @@ describe("createSubagentSession — assembly", () => {
     expect(options.modelRuntime).toBe(modelRuntime);
     expect(options.excludeTools).toEqual(expect.arrayContaining([
       "edit", "write", "subagent", "get_subagent_result", "steer_subagent",
+      "background", "monitor", "jobs",
     ]));
     expect(options.excludeTools).not.toContain("read");
     expect(options).not.toHaveProperty("tools");
@@ -267,6 +268,11 @@ describe("createSubagentSession — post-bind recursion guard", () => {
       name: "excludes EXCLUDED_TOOL_NAMES while keeping other tools",
       toolsAfterBind: ["read", "subagent", "get_subagent_result", "steer_subagent", "external"],
       expected: ["read", "external"],
+    },
+    {
+      name: "excludes wake-dependent job tools while preserving blocking and ordinary extension tools",
+      toolsAfterBind: ["bash", "background", "monitor", "jobs", "mcp", "read"],
+      expected: ["bash", "mcp", "read"],
     },
     {
       name: "runs the guard unconditionally when no extension tools register",

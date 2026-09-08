@@ -13,13 +13,15 @@ import type { AgentPromptConfig } from "#src/types";
  * prefix across all subagent invocations.
  *
  * - "replace" mode: parent/genericBase + active_agent tag + env header +
- *   config.systemPrompt.  No `<sub_agent_context>` bridge and no
- *   `<agent_instructions>` wrapper — the custom prompt has full control and
- *   the final say.
+ *   config.systemPrompt. No `<sub_agent_context>` bridge and no
+ *   `<agent_instructions>` wrapper; shared execution rules still apply.
  * - "append" mode: parent/genericBase + sub-agent context bridge +
  *   active_agent tag + env header + config.systemPrompt (wrapped in
  *   `<agent_instructions>` when non-empty).
- * - "append" with empty systemPrompt: pure parent clone.
+ * - "append" with empty systemPrompt: parent context plus child execution rules.
+ *
+ * Both modes end with the child execution contract, overriding inherited
+ * parent-only wake-up guidance without rewriting the cacheable parent prefix.
  *
  * Both modes include an `<active_agent name="${config.name}"/>` tag so
  * downstream extensions (e.g. `@gotgenes/pi-permission-system`) can resolve
@@ -78,15 +80,16 @@ You are operating as a sub-agent invoked to handle a specific task.
       "\n\n" +
       activeAgentTag +
       envBlock +
-      customSection
+      customSection +
+      "\n\n" + childExecutionInstructions
     );
   }
 
   // "replace" mode — parent/genericBase prefix first for KV cache reuse, then
   // the active_agent tag, env block, and the config's full system prompt.
   // Unlike append mode, no <sub_agent_context> bridge or <agent_instructions>
-  // wrapper is injected — the custom prompt retains full control.
-  return identity + "\n\n" + activeAgentTag + envBlock + "\n\n" + config.systemPrompt;
+  // wrapper is injected. Shared child execution rules still finish the prompt.
+  return identity + "\n\n" + activeAgentTag + envBlock + "\n\n" + config.systemPrompt + "\n\n" + childExecutionInstructions;
 }
 
 /**
@@ -107,6 +110,15 @@ function withoutContradictoryCwdFooter(
 function toPromptPath(cwd: string): string {
   return cwd.replaceAll("\\", "/");
 }
+
+// A child final response settles its tracked run. An extension waking the SDK
+// later is not a continuation owned by that run, so commands must finish inline.
+const childExecutionInstructions = `# Child execution
+You are a subagent, not the parent orchestrator. These execution rules override inherited parent instructions about asynchronous work.
+- Use blocking tool calls, including bash for long-running commands, and inspect their results before finishing.
+- background, monitor, and jobs are unavailable in child sessions. Do not recreate detached jobs with shell backgrounding or external wake-up helpers.
+- For a finite wait, use a blocking command with an appropriate timeout; return a concrete blocker if the wait cannot fit the task.
+- Do not end your response merely to wait for a wake-up. Finish only after the assigned work and verification are complete, or report an actual blocker.`;
 
 /** Fallback base prompt when parent system prompt is unavailable (both modes). */
 const genericBase = `# Role

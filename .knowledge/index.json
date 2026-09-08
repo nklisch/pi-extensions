@@ -879,6 +879,17 @@
       "relationships": []
     },
     {
+      "path": ".work/completed/pocket-repository-learning.md",
+      "namespace": "work",
+      "kind": "feature",
+      "id": "pocket-repository-learning",
+      "title": "Repository learning without preference or history injection",
+      "summary": null,
+      "updated": "2026-09-07",
+      "status": "completed",
+      "relationships": []
+    },
+    {
       "path": ".work/releases/extension-error-containment-2026-08-23.md",
       "namespace": "work",
       "kind": "release",
@@ -1170,6 +1181,17 @@
       "kind": "release",
       "id": "releases/subagent-result-delivery-2026-08-27",
       "title": "Direct subagent result delivery — 2026-08-27",
+      "summary": null,
+      "updated": null,
+      "status": null,
+      "relationships": []
+    },
+    {
+      "path": ".work/releases/subagents-blocking-child-tools-2026-09-08.md",
+      "namespace": "work",
+      "kind": "release",
+      "id": "releases/subagents-blocking-child-tools-2026-09-08",
+      "title": "Blocking child execution patch release",
       "summary": null,
       "updated": null,
       "status": null,
